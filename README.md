@@ -84,6 +84,18 @@ python fetch_youth.py --max-pages 3 -o youth_notices.json
 python fetch_youth.py --max-pages 3 --since 2026-05-01 -o youth_recent.json
 ```
 
+只保留标题或正文中包含指定关键词的通知：
+
+```bash
+python fetch_youth.py --max-pages 3 --include-keyword 三下乡 --include-keyword 竞赛 -o youth_filtered.json
+```
+
+只输出更像“可执行通知事项”的标题，并限制最多 20 条：
+
+```bash
+python fetch_youth.py --max-pages 5 --notice-only --max-items 20 -o youth_tasks.json
+```
+
 如果已经执行过 `pip install -e .[dev]`，也可以使用命令行入口：
 
 ```bash
@@ -102,6 +114,18 @@ python fetch_orgs.py --max-orgs 1 --max-sections-per-org 1 --max-pages-per-org 1
 
 ```bash
 python fetch_orgs.py --max-orgs 3 --max-sections-per-org 3 --max-pages-per-org 1 -o org_notices.json
+```
+
+只抓取计算机学院中标题或正文包含“转专业”“考试”等关键词的通知类条目：
+
+```bash
+python fetch_orgs.py --keyword 计算机 --max-orgs 1 --notice-only --include-keyword 转专业 --include-keyword 考试 -o cs_tasks.json
+```
+
+只保留某天之后发布的条目，并丢弃无法识别发布时间的条目：
+
+```bash
+python fetch_orgs.py --max-orgs 3 --since 2026-01-01 --drop-undated -o org_recent.json
 ```
 
 自定义机构关键词：
@@ -127,6 +151,9 @@ data = fetch_youth_announcements(
     max_pages=3,
     since="2026-05-01",
     fetch_detail=True,
+    include_keywords=["三下乡", "竞赛"],
+    notice_only=True,
+    max_items=20,
 )
 
 print(data["count"])
@@ -140,10 +167,13 @@ from scnu_public import fetch_scnu_org_announcements
 
 data = fetch_scnu_org_announcements(
     org_keywords=["计算机", "数据科学", "人工智能"],
+    since="2026-01-01",
     max_orgs=3,
     max_sections_per_org=3,
     max_pages_per_org=1,
     fetch_detail=True,
+    include_keywords=["转专业", "考试"],
+    notice_only=True,
 )
 
 for item in data["items"]:
@@ -161,6 +191,14 @@ for item in data["items"]:
   "source_url": "https://youth.scnu.edu.cn/announce/",
   "count": 1,
   "fetched_at": "2026-05-01T14:30:00+08:00",
+  "filters": {
+    "since": "2026-05-01",
+    "include_keywords": ["三下乡"],
+    "exclude_keywords": [],
+    "notice_only": true,
+    "drop_undated": false,
+    "max_items": 20
+  },
   "items": [
     {
       "id": "sha1指纹",
@@ -196,7 +234,39 @@ for item in data["items"]:
 - `attachments`：详情页中的附件链接。
 - `tags`：来源和栏目标签。
 - `priority`：优先级。计算机学院和校团委通知会给较高优先级。
+- `filters`：本次抓取使用的过滤条件，便于下游追踪数据来源。
 - `errors`：单页抓取失败时记录错误，不中断整体抓取。
+
+输出条目会在去重和过滤后按 `publish_time` 降序排列；无法识别发布时间的条目会排在最后。
+
+## 爬取能力边界
+
+本模块定位为“公开网页通知抓取器”，不是通用浏览器自动化系统，也不是最终日程生成系统。下面列出当前能完成和不能完成的范围，便于后续同学或 AI 接手时判断是否需要扩展。
+
+### 能完成的爬取
+
+- 能抓取华师共青团“通知公告”列表页及分页，默认入口为 `https://youth.scnu.edu.cn/announce/`。
+- 能抓取校团委通知详情页正文，并识别详情页中的常见附件链接，如 `.doc`、`.docx`、`.xls`、`.xlsx`、`.ppt`、`.pptx`、`.pdf`、`.zip`、`.rar`。
+- 能从华南师范大学学校机构目录页解析学院、学部、研究院、中心等公开机构入口。
+- 能按机构关键词筛选计算机相关机构，默认优先级为计算机学院最高，其次覆盖数据科学、人工智能、软件、信息技术、工学、电子等相关关键词。
+- 能对学院首页和发现到的“通知公告 / 公告通知 / 学院通知 / 教务通知 / 学生工作 / 本科生教育 / 研究生教育”等栏目进行列表解析。
+- 能解析传统静态 HTML 列表中的标题、详情链接、发布时间，并将相对链接转为绝对链接。
+- 能从详情页或 URL 中提取发布时间，支持 `2026-04-27`、`2026年4月27日`、`4月27日`、`/a/20260427/123.html` 等常见格式。
+- 能输出统一 JSON，包含 `id`、`source_name`、`source_url`、`title`、`url`、`publish_time`、`content`、`attachments`、`tags`、`priority` 等字段。
+- 能通过 `--since`、`--include-keyword`、`--exclude-keyword`、`--notice-only`、`--drop-undated`、`--max-items` 控制输出范围。
+- 能在单个页面失败时把错误写入 `errors` 字段，尽量不中断其他页面抓取。
+
+### 不能完成的爬取
+
+- 不能抓取需要统一身份认证、账号密码、验证码、短信验证或校园 VPN 权限的页面；这类页面应继续使用登录态浏览器方案。
+- 不能绕过网站反爬、访问控制、robots 限制或微信平台限制；微信公众号批量自动抓取不属于本模块范围。
+- 不能保证抓取所有学院所有栏目。学院网站结构差异较大，当前采用“通用解析 + 关键词栏目发现”，个别特殊站点需要额外适配。
+- 不能保证所有正文都完全去除导航、页脚、版权信息。解析器已做常见清洗，但不同 CMS 模板可能仍需人工补规则。
+- 不能下载附件文件本体，只提取附件名称和 URL。如果下游需要读取附件内容，需要另写下载与文档解析模块。
+- 不能直接生成最终待办、日历事件、飞书记录或 Notion 页面。本模块只输出原文和基础字段，截止时间、办理地点、适用对象、所需材料等复杂字段应交给 AI 结构化层处理。
+- 不能稳定解析由 JavaScript 运行后才生成的列表内容。当前首选 `requests + BeautifulSoup`，未内置 Playwright 渲染兜底。
+- 不能对自然语言中的所有相对日期做高精度归一化，例如“下周三”“报名结束前三天”“另行通知”等表达需要下游语义解析。
+- 不能替代人工核验。学校通知具有实际事务影响，下游在写入日历或提醒前应保留原文链接和人工校正入口。
 
 ## 测试
 
@@ -218,6 +288,7 @@ python -m pytest .\scnu_public\tests -q
 
 - 中文日期解析。
 - URL 中日期解析。
+- 通知类标题和关键词过滤。
 - 通用列表页解析。
 - 详情页标题、正文、附件解析。
 - 学院首页栏目发现。

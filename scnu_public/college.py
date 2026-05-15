@@ -9,6 +9,7 @@ from typing import Optional
 
 import requests
 
+from .filters import filter_notice_items, keep_by_basic_filters, normalize_keywords
 from .http import create_session, fetch_text
 from .models import NoticeItem, Organization
 from .org_directory import (
@@ -58,6 +59,11 @@ def _fetch_section_notices(
     max_pages_per_org: int,
     fetch_detail: bool,
     sleep_seconds: float,
+    since: str | None = None,
+    include_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
+    notice_only: bool = False,
+    drop_undated: bool = False,
 ) -> tuple[list[NoticeItem], list[dict]]:
     notices: list[NoticeItem] = []
     errors: list[dict] = []
@@ -83,6 +89,18 @@ def _fetch_section_notices(
             title = item["title"]
             url = item["url"]
             publish_time = item.get("publish_time", "")
+
+            if not keep_by_basic_filters(
+                title,
+                publish_time=publish_time,
+                since=since,
+                include_keywords=None if fetch_detail else include_keywords,
+                exclude_keywords=exclude_keywords,
+                notice_only=notice_only,
+                drop_undated=drop_undated,
+            ):
+                continue
+
             content = ""
             attachments = []
 
@@ -124,10 +142,16 @@ def _fetch_section_notices(
 
 def fetch_scnu_org_announcements(
     org_keywords: list[str] | None = None,
+    since: str | None = None,
     max_pages_per_org: int = 2,
     fetch_detail: bool = True,
     max_sections_per_org: int = 4,
     max_orgs: int = 0,
+    include_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
+    notice_only: bool = False,
+    drop_undated: bool = False,
+    max_items: int = 0,
     directory_url: str = ORG_DIRECTORY_URL,
     session: Optional[requests.Session] = None,
     sleep_seconds: float = 0.5,
@@ -142,6 +166,8 @@ def fetch_scnu_org_announcements(
     errors: list[dict] = []
     notices: list[NoticeItem] = []
     org_keywords = org_keywords or DEFAULT_RELATED_KEYWORDS
+    include_keywords = normalize_keywords(include_keywords)
+    exclude_keywords = normalize_keywords(exclude_keywords)
 
     directory_html = fetch_text(directory_url, session=session)
     all_orgs = parse_organization_links(directory_html, directory_url=directory_url)
@@ -190,17 +216,39 @@ def fetch_scnu_org_announcements(
                 max_pages_per_org=max_pages_per_org,
                 fetch_detail=fetch_detail,
                 sleep_seconds=sleep_seconds,
+                since=since,
+                include_keywords=include_keywords,
+                exclude_keywords=exclude_keywords,
+                notice_only=notice_only,
+                drop_undated=drop_undated,
             )
             notices.extend(section_notices)
             errors.extend(section_errors)
 
-    notices = dedupe_notices(notices)
+    notices = filter_notice_items(
+        dedupe_notices(notices),
+        since=since,
+        include_keywords=include_keywords,
+        exclude_keywords=exclude_keywords,
+        notice_only=notice_only,
+        drop_undated=drop_undated,
+        max_items=max_items,
+    )
     return {
         "source": "scnu_orgs",
         "source_name": "华南师范大学计算机相关机构网站",
         "source_url": directory_url,
         "count": len(notices),
         "fetched_at": _now_iso(),
+        "filters": {
+            "org_keywords": org_keywords,
+            "since": since,
+            "include_keywords": include_keywords,
+            "exclude_keywords": exclude_keywords,
+            "notice_only": notice_only,
+            "drop_undated": drop_undated,
+            "max_items": max_items,
+        },
         "organizations": org_summaries,
         "items": [item.to_dict() for item in notices],
         "errors": errors,
@@ -218,6 +266,12 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="抓取华师计算机相关学院公告")
     parser.add_argument("--keyword", action="append", dest="keywords", help="机构筛选关键词，可重复传入")
+    parser.add_argument("--since", type=str, help="只保留该日期及之后的通知，格式 YYYY-MM-DD")
+    parser.add_argument("--include-keyword", action="append", dest="include_keywords", help="只保留包含该关键词的条目，可重复传入")
+    parser.add_argument("--exclude-keyword", action="append", dest="exclude_keywords", help="排除包含该关键词的条目，可重复传入")
+    parser.add_argument("--notice-only", action="store_true", help="只保留标题更像通知/公告/报名/考试等事项的条目")
+    parser.add_argument("--drop-undated", action="store_true", help="配合 --since 使用时丢弃无发布时间条目")
+    parser.add_argument("--max-items", type=int, default=0, help="最多输出条数，0=不限制")
     parser.add_argument("--max-orgs", type=int, default=0, help="最多抓取机构数，0=不限制")
     parser.add_argument("--max-sections-per-org", type=int, default=4, help="每个机构最多抓取栏目数")
     parser.add_argument("--max-pages-per-org", type=int, default=2, help="每个栏目最多抓取列表页数")
@@ -229,11 +283,17 @@ def main() -> None:
 
     result = fetch_scnu_org_announcements(
         org_keywords=args.keywords,
+        since=args.since,
         max_orgs=args.max_orgs,
         max_sections_per_org=args.max_sections_per_org,
         max_pages_per_org=args.max_pages_per_org,
         directory_url=args.directory_url,
         fetch_detail=not args.no_detail,
+        include_keywords=args.include_keywords,
+        exclude_keywords=args.exclude_keywords,
+        notice_only=args.notice_only,
+        drop_undated=args.drop_undated,
+        max_items=args.max_items,
     )
     print(
         f"[INFO] 识别 {len(result['organizations'])} 个相关机构，抓取到 {result['count']} 条公告",

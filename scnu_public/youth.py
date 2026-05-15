@@ -9,6 +9,7 @@ from typing import Optional
 
 import requests
 
+from .filters import filter_notice_items, keep_by_basic_filters, normalize_keywords
 from .http import create_session, fetch_text
 from .models import NoticeItem
 from .parsers import parse_notice_detail, parse_notice_list
@@ -39,6 +40,11 @@ def fetch_youth_announcements(
     max_pages: int = 3,
     since: str | None = None,
     fetch_detail: bool = True,
+    include_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
+    notice_only: bool = False,
+    drop_undated: bool = False,
+    max_items: int = 0,
     session: Optional[requests.Session] = None,
     sleep_seconds: float = 0.5,
 ) -> dict:
@@ -48,6 +54,11 @@ def fetch_youth_announcements(
         max_pages: Number of list pages to crawl.
         since: Optional lower bound for publish_time, formatted as YYYY-MM-DD.
         fetch_detail: Whether to fetch each detail page content and attachments.
+        include_keywords: Keep items containing any keyword in title/content.
+        exclude_keywords: Drop items containing any keyword in title/content.
+        notice_only: Keep only notice-like titles.
+        drop_undated: Drop items without publish_time when since is used.
+        max_items: Maximum number of items in the final result. 0 means no cap.
         session: Optional requests session.
         sleep_seconds: Polite delay between detail requests.
 
@@ -55,6 +66,8 @@ def fetch_youth_announcements(
         A JSON-serializable dict with normalized notice items.
     """
     session = session or create_session()
+    include_keywords = normalize_keywords(include_keywords)
+    exclude_keywords = normalize_keywords(exclude_keywords)
     notices: list[NoticeItem] = []
     errors: list[dict] = []
 
@@ -79,11 +92,22 @@ def fetch_youth_announcements(
 
         for item in list_items:
             publish_time = item.get("publish_time", "")
-            if not _passes_since(publish_time, since):
-                continue
-
             title = item["title"]
             url = item["url"]
+
+            if not _passes_since(publish_time, since):
+                continue
+            if not keep_by_basic_filters(
+                title,
+                publish_time=publish_time,
+                since=since,
+                include_keywords=None if fetch_detail else include_keywords,
+                exclude_keywords=exclude_keywords,
+                notice_only=notice_only,
+                drop_undated=drop_undated,
+            ):
+                continue
+
             content = ""
             attachments = []
 
@@ -120,13 +144,29 @@ def fetch_youth_announcements(
                 )
             )
 
-    notices = dedupe_notices(notices)
+    notices = filter_notice_items(
+        dedupe_notices(notices),
+        since=since,
+        include_keywords=include_keywords,
+        exclude_keywords=exclude_keywords,
+        notice_only=notice_only,
+        drop_undated=drop_undated,
+        max_items=max_items,
+    )
     return {
         "source": "scnu_youth",
         "source_name": YOUTH_SOURCE_NAME,
         "source_url": YOUTH_ANNOUNCE_URL,
         "count": len(notices),
         "fetched_at": _now_iso(),
+        "filters": {
+            "since": since,
+            "include_keywords": include_keywords,
+            "exclude_keywords": exclude_keywords,
+            "notice_only": notice_only,
+            "drop_undated": drop_undated,
+            "max_items": max_items,
+        },
         "items": [item.to_dict() for item in notices],
         "errors": errors,
     }
@@ -144,6 +184,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="抓取华师共青团通知公告")
     parser.add_argument("--max-pages", type=int, default=3, help="最多抓取列表页数")
     parser.add_argument("--since", type=str, help="只保留该日期及之后的通知，格式 YYYY-MM-DD")
+    parser.add_argument("--include-keyword", action="append", dest="include_keywords", help="只保留包含该关键词的条目，可重复传入")
+    parser.add_argument("--exclude-keyword", action="append", dest="exclude_keywords", help="排除包含该关键词的条目，可重复传入")
+    parser.add_argument("--notice-only", action="store_true", help="只保留标题更像通知/公告/报名/考试等事项的条目")
+    parser.add_argument("--drop-undated", action="store_true", help="配合 --since 使用时丢弃无发布时间条目")
+    parser.add_argument("--max-items", type=int, default=0, help="最多输出条数，0=不限制")
     parser.add_argument("--no-detail", action="store_true", help="只抓列表，不抓详情正文")
     parser.add_argument("--output", "-o", type=str, help="输出 JSON 文件路径，默认 stdout")
     parser.add_argument("--compact", action="store_true", help="紧凑 JSON 输出")
@@ -153,6 +198,11 @@ def main() -> None:
         max_pages=args.max_pages,
         since=args.since,
         fetch_detail=not args.no_detail,
+        include_keywords=args.include_keywords,
+        exclude_keywords=args.exclude_keywords,
+        notice_only=args.notice_only,
+        drop_undated=args.drop_undated,
+        max_items=args.max_items,
     )
     print(f"[INFO] 抓取到 {result['count']} 条校团委通知", file=sys.stderr)
 
